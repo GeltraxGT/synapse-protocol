@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Synapse Protocol CLI: demo | bench | sim.
+
+Research toy / simulation. ``mcp_model`` is a modelled MCP-style
+JSON-RPC baseline, NOT a measurement of any real MCP implementation;
+that disclaimer is printed wherever numbers appear.
+
+Exit codes: 0 ok, 2 usage error or refusal (including: core simulation
+absent -- numbers are never fabricated), 1 runtime error.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+POLICIES = ("synapse", "mcp_model")
+SCENARIOS = (
+    "small_calls",
+    "many_tools",
+    "streaming",
+    "hostile_results",
+    "version_skew",
+)
+
+DISCLAIMER = (
+    "Note: mcp_model is a modelled MCP-style JSON-RPC baseline, NOT a "
+    "measurement of any real MCP implementation. Latency is in "
+    "simulation ticks."
+)
+
+USAGE = """\
+usage: synapse <command> [options]
+
+Synapse Protocol -- binary, capability-scoped agent/tool communication
+(research toy / simulation; mcp_model is a modelled baseline, not a
+measurement of any real MCP implementation).
+
+commands:
+  demo                     run synapse vs mcp_model on a few scenarios
+                           (seed 42) and print a comparison table
+  bench [bench options]    run policies x scenarios x seeds and write
+                           bench/results.json (see: synapse bench --help)
+  sim [options]            run one simulation and print JSON:
+                             --policy synapse|mcp_model (default synapse)
+                             --scenario NAME (default small_calls)
+                             --seed N (default 42)
+                           scenarios: small_calls, many_tools, streaming,
+                           hostile_results, version_skew
+  help                     show this help
+
+exit codes: 0 ok, 2 usage error or refusal (e.g. core simulation
+absent -- results are never fabricated), 1 runtime error.
+"""
+
+
+class CoreAbsent(Exception):
+    """The Slice A core simulation is not available in this checkout."""
+
+
+def load_core():
+    """Return synapse.core.run_simulation or raise CoreAbsent.
+
+    Mirrors bench/bench.py: a missing synapse package/module/function is
+    a refusal (exit 2); a present-but-broken core propagates (exit 1).
+    """
+    try:
+        from synapse.core import run_simulation
+    except ModuleNotFoundError as exc:
+        if exc.name and (exc.name == "synapse" or exc.name.startswith("synapse.")):
+            raise CoreAbsent(
+                "core simulation absent: no 'synapse' package in this "
+                "checkout (Slice A not merged yet?). Refusing to "
+                "fabricate results."
+            ) from exc
+        raise
+    except ImportError as exc:
+        if "run_simulation" in str(exc):
+            raise CoreAbsent(
+                "core simulation absent: synapse.core has no "
+                "run_simulation(). Refusing to fabricate results."
+            ) from exc
+        raise
+    if not callable(run_simulation):
+        raise CoreAbsent(
+            "core simulation absent: synapse.core.run_simulation is not "
+            "callable. Refusing to fabricate results."
+        )
+    return run_simulation
+
+
+def _check_conservation(result, policy, scenario, seed):
+    offered = result.get("calls_offered") if isinstance(result, dict) else None
+    completed = result.get("calls_completed") if isinstance(result, dict) else None
+    rejected = result.get("calls_rejected") if isinstance(result, dict) else None
+    if None not in (offered, completed, rejected) and completed + rejected != offered:
+        raise ValueError(
+            f"conservation violated for {policy}/{scenario}/seed={seed}: "
+            f"completed ({completed}) + rejected ({rejected}) != "
+            f"offered ({offered})"
+        )
+
+
+def cmd_demo(argv):
+    if argv:
+        print(f"synapse demo: unexpected arguments: {' '.join(argv)}",
+              file=sys.stderr)
+        print("usage: synapse demo", file=sys.stderr)
+        return 2
+    try:
+        run_simulation = load_core()
+    except CoreAbsent as exc:
+        print(f"synapse demo: {exc}", file=sys.stderr)
+        return 2
+    scenarios = ("small_calls", "streaming", "hostile_results")
+    rows = []
+    try:
+        for scenario in scenarios:
+            for policy in POLICIES:
+                result = run_simulation(policy, scenario, seed=42)
+                if not isinstance(result, dict):
+                    raise ValueError(
+                        f"run_simulation({policy!r}, {scenario!r}) "
+                        f"returned {type(result).__name__}, expected dict")
+                _check_conservation(result, policy, scenario, 42)
+                rows.append((policy, scenario, result))
+    except Exception as exc:
+        print(f"synapse demo: error: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+
+    print("Synapse Protocol demo (seed 42, identical seeded workload "
+          "per policy)")
+    print(DISCLAIMER)
+    print()
+    header = (f"{'policy':<10} {'scenario':<18} {'offered':>8} "
+              f"{'completed':>10} {'rejected':>9} {'bytes/call':>11} "
+              f"{'round_trips':>12} {'lat_mean':>9} {'partials':>9} "
+              f"{'inj_blocked':>12} {'inj_passed':>11}")
+    print(header)
+    print("-" * len(header))
+    for policy, scenario, r in rows:
+        def fmt(key, spec=".1f"):
+            value = r.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return "-"
+            return format(value, spec)
+        print(
+            f"{policy:<10} {scenario:<18} {fmt('calls_offered', '.0f'):>8} "
+            f"{fmt('calls_completed', '.0f'):>10} "
+            f"{fmt('calls_rejected', '.0f'):>9} "
+            f"{fmt('bytes_per_call'):>11} {fmt('round_trips', '.0f'):>12} "
+            f"{fmt('latency_ticks_mean'):>9} "
+            f"{fmt('partial_results', '.0f'):>9} "
+            f"{fmt('injection_payloads_blocked', '.0f'):>12} "
+            f"{fmt('injection_payloads_passed', '.0f'):>11}"
+        )
+    print()
+    print("Full benchmark: synapse bench   |   One run as JSON: "
+          "synapse sim --policy synapse --scenario streaming")
+    print("Design: SPEC.md   Threats: THREAT_MODEL.md   "
+          "Why not replace MCP yet: WHY_NOT_YET.md")
+    return 0
+
+
+def cmd_bench(argv):
+    """Delegate to bench/bench.py (loaded by path; bench is not a package)."""
+    bench_path = os.path.join(REPO_ROOT, "bench", "bench.py")
+    if not os.path.isfile(bench_path):
+        print("synapse bench: bench/bench.py not found in this checkout; "
+              "refusing to fabricate results.", file=sys.stderr)
+        return 2
+    spec = importlib.util.spec_from_file_location("synapse_bench", bench_path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        print(f"synapse bench: error loading bench/bench.py: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        return module.main(argv)
+    except SystemExit as exc:
+        # argparse --help / bad flags exit via SystemExit; map to the
+        # CLI contract (0 for help, 2 for usage errors).
+        code = exc.code if isinstance(exc.code, int) else 2
+        return 0 if code == 0 else 2
+
+
+def cmd_sim(argv):
+    policy = "synapse"
+    scenario = "small_calls"
+    seed = 42
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print("usage: synapse sim [--policy synapse|mcp_model] "
+                  "[--scenario NAME] [--seed N]")
+            print("scenarios: " + ", ".join(SCENARIOS))
+            return 0
+        elif arg == "--policy" and i + 1 < len(argv):
+            policy = argv[i + 1]
+            i += 2
+        elif arg.startswith("--policy="):
+            policy = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--scenario" and i + 1 < len(argv):
+            scenario = argv[i + 1]
+            i += 2
+        elif arg.startswith("--scenario="):
+            scenario = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--seed" and i + 1 < len(argv):
+            try:
+                seed = int(argv[i + 1])
+            except ValueError:
+                print(f"synapse sim: seed is not an integer: "
+                      f"{argv[i + 1]!r}", file=sys.stderr)
+                return 2
+            i += 2
+        elif arg.startswith("--seed="):
+            try:
+                seed = int(arg.split("=", 1)[1])
+            except ValueError:
+                print(f"synapse sim: seed is not an integer: "
+                      f"{arg.split('=', 1)[1]!r}", file=sys.stderr)
+                return 2
+            i += 1
+        else:
+            print(f"synapse sim: unknown argument: {arg}", file=sys.stderr)
+            print("usage: synapse sim [--policy synapse|mcp_model] "
+                  "[--scenario NAME] [--seed N]", file=sys.stderr)
+            return 2
+    if policy not in POLICIES:
+        print(f"synapse sim: unknown policy: {policy} "
+              f"(choose from: {', '.join(POLICIES)})", file=sys.stderr)
+        return 2
+    if scenario not in SCENARIOS:
+        print(f"synapse sim: unknown scenario: {scenario} "
+              f"(choose from: {', '.join(SCENARIOS)})", file=sys.stderr)
+        return 2
+    try:
+        run_simulation = load_core()
+    except CoreAbsent as exc:
+        print(f"synapse sim: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = run_simulation(policy, scenario, seed=seed)
+        if not isinstance(result, dict):
+            raise ValueError(
+                f"run_simulation({policy!r}, {scenario!r}) returned "
+                f"{type(result).__name__}, expected dict")
+        _check_conservation(result, policy, scenario, seed)
+        payload = {
+            "disclaimer": DISCLAIMER,
+            "modelled_baseline": True,
+            "policy": policy,
+            "scenario": scenario,
+            "seed": seed,
+            "result": result,
+        }
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    except Exception as exc:
+        print(f"synapse sim: error: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    command, rest = argv[0], argv[1:]
+    if command in ("help", "-h", "--help"):
+        print(USAGE)
+        return 0
+    if command == "demo":
+        return cmd_demo(rest)
+    if command == "bench":
+        return cmd_bench(rest)
+    if command == "sim":
+        return cmd_sim(rest)
+    print(f"synapse: unknown command: {command}", file=sys.stderr)
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
