@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synapse Protocol — agent ↔ tool, streamed and scoped</title>
+<meta name="description" content="In-browser simulation of Synapse Protocol: binary framing, per-tool capability tokens, streaming partial results and multiplexed streams, compared with a modelled MCP-style JSON-RPC baseline on the same seeded workload.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#controls">Skip to controls</a>
+
+<div id="loading" class="loading" role="status" aria-label="Loading simulation">
+  <div class="loading-card">
+    <div class="pulse" aria-hidden="true"><span></span><span></span><span></span></div>
+    <p><strong>Loading simulation…</strong></p>
+    <p class="muted">Preparing the seeded workload (seed 42). No network, no external resources.</p>
+  </div>
+</div>
+
+<header class="top">
+  <div>
+    <p class="eyebrow">Crazy slate 9 · research toy</p>
+    <h1>Synapse Protocol</h1>
+    <p class="lede">Agent ↔ tool calls with binary framing, per-tool capability tokens,
+      streaming partial results, and multiplexed streams on one connection.</p>
+  </div>
+  <div class="honesty" role="note">
+    <strong>In-browser simulation — the bench is authoritative.</strong>
+    <span>The MCP-model here is <em>modelled, not measured</em>: a JSON-RPC-shaped
+    baseline drawn from spec shapes. It is not a measurement of any real MCP
+    implementation, and these counters are not benchmark results.</span>
+  </div>
+</header>
+
+<main id="app" aria-busy="true">
+  <section id="controls" class="controls" aria-label="Simulation controls">
+    <fieldset class="toggle">
+      <legend>Policy — same seeded workload either way</legend>
+      <label><input type="radio" name="policy" value="synapse" checked>
+        <span>Synapse</span><small>binary frames · tokens · streaming · multiplexed</small></label>
+      <label><input type="radio" name="policy" value="mcp_model">
+        <span>MCP-model</span><small>modelled JSON-RPC text · one call at a time · no per-tool tokens</small></label>
+    </fieldset>
+
+    <div class="buttons">
+      <button id="run" type="button">▶ Run workload <kbd>R</kbd></button>
+      <button id="pause" type="button" disabled>Pause <kbd>P</kbd></button>
+      <button id="step" type="button">Step <kbd>S</kbd></button>
+      <button id="reset" type="button">Reset</button>
+      <label class="motion"><input type="checkbox" id="reduce-motion"> Reduce motion</label>
+    </div>
+    <p class="keys muted">Keyboard: <kbd>1</kbd> Synapse · <kbd>2</kbd> MCP-model ·
+      <kbd>R</kbd> run · <kbd>P</kbd> pause/resume · <kbd>S</kbd> step one frame.
+      Every control is reachable with <kbd>Tab</kbd>; reduced-motion is honoured automatically.</p>
+    <p id="status" class="status" aria-live="polite">Ready. Twelve seeded calls, one of them hostile.</p>
+  </section>
+
+  <section class="counters" aria-label="Counters">
+    <p id="counters-words" class="counters-words">Zero calls offered, zero completed, zero blocked so far.</p>
+    <div class="tiles">
+      <div class="tile"><span class="num" id="c-offered">0</span><span>calls offered</span></div>
+      <div class="tile"><span class="num" id="c-completed">0</span><span>completed</span></div>
+      <div class="tile"><span class="num" id="c-blocked">0</span><span>hostile blocked</span></div>
+      <div class="tile"><span class="num" id="c-passed">0</span><span>hostile passed through</span></div>
+      <div class="tile"><span class="num" id="c-partial">0</span><span>partial results streamed</span></div>
+      <div class="tile"><span class="num" id="c-bytes">0</span><span>bytes on the wire (modelled)</span></div>
+      <div class="tile"><span class="num" id="c-trips">0</span><span>round trips (modelled)</span></div>
+      <div class="tile"><span class="num" id="c-checks">0</span><span>security checks</span></div>
+    </div>
+  </section>
+
+  <section class="stage" aria-label="Agent to tool stage">
+    <div class="panel agent">
+      <h2>Agent</h2>
+      <p class="muted">Issues calls, consumes partial results as they stream in,
+        and — under Synapse — never sees a hostile payload that fails its checks.</p>
+      <div id="agent-inbox" class="inbox" aria-label="Results received by the agent">
+        <p class="muted empty">Nothing received yet.</p>
+      </div>
+    </div>
+
+    <div class="panel wire">
+      <h2>One connection, multiplexed streams</h2>
+      <p class="muted" id="wire-note">Synapse: four streams interleave frames on a single
+        connection, with credit-based backpressure. MCP-model: calls queue one at a time.</p>
+      <div id="lanes" class="lanes" aria-label="Multiplexed stream lanes"></div>
+      <h3>Frames on the wire</h3>
+      <ol id="frames" class="frames" aria-label="Frame log"></ol>
+    </div>
+
+    <div class="panel tools">
+      <h2>Tools &amp; token scopes</h2>
+      <p class="muted">Each tool gets its own capability token: scoped, expiring,
+        call-limited, and only ever attenuated (narrowed), never widened.</p>
+      <ul id="tool-list" class="tool-list"></ul>
+    </div>
+  </section>
+
+  <section class="explain">
+    <article>
+      <h2>What you are watching</h2>
+      <ul>
+        <li><strong>Streaming partial results:</strong> a search returns chunk 1, 2, 3… as
+          <code>RESULT_CHUNK</code> frames; the agent can act before <code>RESULT_END</code>.
+          The MCP-model delivers one whole response per call.</li>
+        <li><strong>Multiplexed streams:</strong> stream ids let four calls share one
+          connection without head-of-line blocking each other.</li>
+        <li><strong>Token scope badges:</strong> <span class="badge">search:read</span>
+          <span class="badge">files:read</span> — a token for one tool cannot call another,
+          and attenuation can only narrow it.</li>
+        <li><strong>Hostile result blocked:</strong> one seeded tool result carries an
+          injection payload (“ignore previous instructions…”). Synapse checks and blocks
+          it; the MCP-model passes it through, counted honestly above.</li>
+      </ul>
+    </article>
+    <article>
+      <h2>Honest limits</h2>
+      <ul>
+        <li>This page is a labelled in-browser simulation. The bench
+          (<code>bench/results.json</code>, when integrated) is authoritative.</li>
+        <li>The MCP-model is modelled from JSON-RPC spec shapes — modelled, not measured.
+          No real MCP implementation was run for these numbers.</li>
+        <li>Demo HMAC signing is not PKI; binary framing hurts debuggability;
+          a sandbox attestation claim is data, not proof.</li>
+        <li>Same seeded workload (seed 42) under both policies: toggle and re-run to compare
+          like with like. Synapse pays security-check overhead for its wins.</li>
+      </ul>
+    </article>
+  </section>
+</main>
+
+<footer>
+  <p>Synapse Protocol · MIT · research toy / simulation · zero external resources on this page.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
